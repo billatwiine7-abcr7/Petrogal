@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Petroleaf Library</title>
+<meta name="claude:search" content="A PDF study library. Add PDF notes, sort them by year of study, search by name, read them in the page and delete them. Files are kept in the viewer's own browser.">
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="icon-192.png">
+<meta name="theme-color" content="#17663f">
+<style>
+:root{--bg:#f4f7f4;--card:#fff;--tx:#14211a;--mut:#5d6b63;--ac:#17663f;--on:#fff;--line:#d8e0da;color-scheme:light}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#0f1512;--card:#18211c;--tx:#e8efea;--mut:#9aaba1;--ac:#5ccf92;--on:#08150e;--line:#2a372f;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#0f1512;--card:#18211c;--tx:#e8efea;--mut:#9aaba1;--ac:#5ccf92;--on:#08150e;--line:#2a372f;color-scheme:dark}
+:root{box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+*{box-sizing:inherit}
+body{margin:0;background:var(--bg);color:var(--tx);font:16px system-ui,sans-serif}
+main,#reader{max-width:640px;margin:auto;padding:16px}
+h1{margin:0 0 12px;color:var(--ac)}
+input,select,button,.add{font:inherit;padding:11px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--tx)}
+.row{display:flex;gap:8px;margin-bottom:10px}
+.row>input{flex:1;min-width:0}
+.add,.go{background:var(--ac);color:var(--on);border:0;font-weight:600;text-align:center;cursor:pointer}
+.add{flex:1}
+.item{display:flex;gap:8px;align-items:center;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:10px;margin-bottom:8px}
+.item div{flex:1;min-width:0;overflow-wrap:anywhere}
+small,#msg{color:var(--mut)}
+canvas{width:100%;margin-top:10px;border:1px solid var(--line)}
+</style>
+</head>
+<body>
+<main id="lib">
+<h1>Petroleaf</h1>
+<div class="row">
+<select id="year" aria-label="Year"><option value="0">All years</option><option value="1">Year 1</option><option value="2">Year 2</option><option value="3">Year 3</option><option value="4">Year 4</option></select>
+<label class="add">+ Add PDFs<input id="file" type="file" accept="application/pdf" multiple hidden></label>
+</div>
+<div class="row"><input id="q" type="search" placeholder="Search by name"></div>
+<p id="msg" role="status"></p>
+<div id="list"></div>
+</main>
+<section id="reader" hidden>
+<div class="row"><button id="back">← Back</button><button id="prev">Prev</button><button id="next">Next</button></div>
+<small id="pg"></small>
+<canvas id="cv"></canvas>
+</section>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js"></script>
+<script>
+const $=id=>document.getElementById(id);
+let db,doc,page=1,task;
+const say=t=>$('msg').textContent=t;
+function store(mode,fn){return new Promise((ok,no)=>{const t=db.transaction('pdfs',mode),r=fn(t.objectStore('pdfs'));t.oncomplete=()=>ok(r.result);t.onerror=t.onabort=()=>no(t.error)})}
+async function draw(){
+  const all=await store('readonly',s=>s.getAll()),y=+$('year').value,q=$('q').value.toLowerCase();
+  const show=all.filter(p=>(!y||p.year===y)&&p.name.toLowerCase().includes(q));
+  $('list').textContent='';
+  say(show.length?'':all.length?'No matches.':'No PDFs yet. Pick a year, then tap Add PDFs.');
+  for(const p of show){
+    const el=document.createElement('div');el.className='item';
+    const info=document.createElement('div');info.textContent=p.name;
+    const s=document.createElement('small');s.textContent=(p.year?'Year '+p.year+' · ':'')+(p.file.size/1048576).toFixed(1)+' MB';
+    info.append(document.createElement('br'),s);
+    const open=document.createElement('button');open.className='go';open.textContent='Open';open.onclick=()=>read(p);
+    const del=document.createElement('button');del.textContent='Delete';
+    del.onclick=async()=>{if(del.textContent==='Delete'){del.textContent='Sure?';setTimeout(()=>del.textContent='Delete',3000);return}
+      await store('readwrite',s=>s.delete(p.id));draw()};
+    el.append(info,open,del);$('list').append(el);
+  }
+}
+async function read(p){
+  try{
+    say('Opening…');
+    doc=await pdfjsLib.getDocument({data:await p.file.arrayBuffer()}).promise;
+    page=1;$('lib').hidden=true;$('reader').hidden=false;say('');await render();
+  }catch(e){say('Could not open this PDF. It may be damaged or locked, or the reader did not load.')}
+}
+async function render(){
+  if(task)task.cancel();
+  const n=page,pg=await doc.getPage(n);
+  if(n!==page)return;
+  const v=pg.getViewport({scale:2}),c=$('cv');
+  c.width=v.width;c.height=v.height;
+  $('pg').textContent='Page '+n+' of '+doc.numPages;
+  task=pg.render({canvasContext:c.getContext('2d'),viewport:v});
+  task.promise.catch(()=>{});
+}
+$('prev').onclick=()=>{if(page>1){page--;render()}};
+$('next').onclick=()=>{if(page<doc.numPages){page++;render()}};
+$('back').onclick=()=>{$('reader').hidden=true;$('lib').hidden=false};
+$('file').onchange=async e=>{
+  const files=[...e.target.files];
+  try{
+    for(const f of files)await store('readwrite',s=>s.add({name:f.name,year:+$('year').value,file:f}));
+    await draw();
+  }catch(err){say('Could not save. Your phone storage may be full.')}
+  e.target.value='';
+};
+$('year').onchange=$('q').oninput=()=>db&&draw();
+try{
+  const r=indexedDB.open('petroleaf',1);
+  r.onupgradeneeded=()=>r.result.createObjectStore('pdfs',{keyPath:'id',autoIncrement:true});
+  r.onsuccess=()=>{db=r.result;draw()};
+  r.onerror=()=>say('This browser is blocking storage. Try Chrome, not private mode.');
+}catch(e){say('This browser is blocking storage.')}
+</script>
+<script>if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js');navigator.storage&&navigator.storage.persist&&navigator.storage.persist();</script>
+</body>
+</html>
